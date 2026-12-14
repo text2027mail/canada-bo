@@ -50,17 +50,36 @@ jobs:
 
       - name: Setup Cloudflare WARP Proxy (Bypass Datacenter IP Blocks)
         run: |
+          set -e
+          # 1. Install WARP
           curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
           echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list
           sudo apt-get update && sudo apt-get install -y cloudflare-warp
+
+          # 2. Kill any existing warp-svc daemon to avoid the socket conflict
+          sudo systemctl stop warp-svc || true
+          sudo pkill -f warp-svc || true
+          sleep 2
+
+          # 3. Start warp-svc in the background
           sudo warp-svc &
           sleep 3
-          yes | warp-cli registration new || true
-          warp-cli mode set proxy
-          warp-cli proxy port set 40000
-          warp-cli connect
+
+          # 4. Register a new WARP client and accept the Terms of Service non-interactively
+          sudo warp-cli registration new --accept-tos
+
+          # 5. Set proxy mode (correct syntax: 'mode proxy', NOT 'mode set proxy')
+          sudo warp-cli mode proxy
+
+          # 6. Set the proxy port (correct syntax: 'proxy port')
+          sudo warp-cli proxy port 40000
+
+          # 7. Connect WARP
+          sudo warp-cli connect
           sleep 3
-          curl -x socks5h://127.0.0.1:40000 -s https://www.cloudflare.com/cdn-cgi/trace | grep warp || true
+
+          # 8. Verify the connection is working
+          curl -x socks5h://127.0.0.1:40000 -s https://www.cloudflare.com/cdn-cgi/trace | grep warp
 
       - name: Run Tracker (advance custom date)
         env:
