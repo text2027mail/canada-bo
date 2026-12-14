@@ -1,108 +1,88 @@
-name: CA Custom Advance
+name: Advance - Custom Date
 
 on:
   workflow_dispatch:
     inputs:
       target_date:
-        description: 'Target date (YYYY-MM-DD)'
+        description: 'Advance target date (YYYY-MM-DD or DDMMYYYY, e.g. 2026-12-20 or 20122026)'
         required: true
         type: string
+      movies_filter:
+        description: 'Comma-separated movie or language keywords (optional)'
+        required: false
+        default: ''
+      chains:
+        description: 'Comma-separated chains (Cineplex,Landmark Cinemas,York Cinemas)'
+        required: false
+        default: 'Cineplex,Landmark Cinemas,York Cinemas'
 
 concurrency:
-  group: ca-custom-${{ inputs.target_date }}
+  group: advance-custom-${{ github.event.inputs.target_date }}
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  scrape:
+  track:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 20
+
     steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 1 }
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with: { python-version: '3.11' }
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
 
-      - name: Install dependencies
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install requests curl_cffi rapidfuzz beautifulsoup4 lxml cryptography
-          pip install playwright playwright-stealth
-          playwright install chromium --with-deps
+          pip install -r requirements.txt
 
-      - name: Validate target date
+      - name: Install Playwright Chromium & OS deps
         run: |
-          python3 -c "
-          import sys; from datetime import date
-          try: date.fromisoformat('${{ inputs.target_date }}')
-          except ValueError as e: print(f'✗ Invalid: {e}'); sys.exit(1)
-          print('✓ Date OK: ${{ inputs.target_date }}')
-          "
+          playwright install chromium
+          playwright install-deps chromium
 
-      - name: Prepare CA scraper (decrypt main.py OR use plaintext canada_scraper.py)
-        env:
-          CODE_ENCRYPTION_PASSWORD: ${{ secrets.CODE_ENCRYPTION_PASSWORD }}
+      - name: Setup Cloudflare WARP Proxy (Bypass Datacenter IP Blocks)
         run: |
-          python - <<'PY'
-          import os, shutil, sys
-          from pathlib import Path
-          MAGIC, SALT, NONCE, ITER = b"PYENC1", 16, 12, 600_000
-          src_enc, src_pln, dst = Path("main.py"), Path("canada_scraper.py"), Path("/tmp/canada_scraper.py")
-          if src_enc.exists() and src_enc.read_bytes().startswith(MAGIC):
-              from cryptography.hazmat.primitives import hashes
-              from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-              from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-              data = src_enc.read_bytes(); body = data[len(MAGIC):]
-              salt, nonce, ct = body[:SALT], body[SALT:SALT+NONCE], body[SALT+NONCE:]
-              pw = os.environ.get("CODE_ENCRYPTION_PASSWORD", "")
-              if len(pw) < 1: sys.exit("✗ CODE_ENCRYPTION_PASSWORD empty")
-              key = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=ITER).derive(pw.encode())
-              try: dst.write_bytes(AESGCM(key).decrypt(nonce, ct, None))
-              except Exception as exc: sys.exit(f"✗ Decrypt failed: {exc}")
-              print(f"✓ Decrypted → {dst}"); sys.exit(0)
-          if src_pln.exists():
-              shutil.copyfile(src_pln, dst); print(f"✓ Copied → {dst}"); sys.exit(0)
-          if src_enc.exists():
-              shutil.copyfile(src_enc, dst); print(f"✓ Copied plaintext → {dst}"); sys.exit(0)
-          sys.exit("✗ Neither main.py nor canada_scraper.py found")
-          PY
+          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list
+          sudo apt-get update && sudo apt-get install -y cloudflare-warp
+          sudo warp-svc &
+          sleep 3
+          yes | warp-cli registration new || true
+          warp-cli mode set proxy
+          warp-cli proxy port set 40000
+          warp-cli connect
+          sleep 3
+          curl -x socks5h://127.0.0.1:40000 -s https://www.cloudflare.com/cdn-cgi/trace | grep warp || true
 
-      - name: Run custom advance scrape (retry on push failure)
+      - name: Run Tracker (advance custom date)
         env:
-          TARGET_DATE: ${{ inputs.target_date }}
-          GH_TOKEN:    ${{ secrets.CA_REPO_PAT }}
-          GH_REPO:     text2027mail/canada
-          GH_BRANCH:   main
+          TZ: 'America/Toronto'
+          PROXY_MODE: 'warp'
+          PROXY_POOL: ${{ secrets.PROXY_POOL }}
           DASHBOARD_WEBHOOK_URL: ${{ secrets.DASHBOARD_WEBHOOK_URL }}
-          TRACKER_INGEST_KEY:    ${{ secrets.TRACKER_INGEST_KEY }}
-          PYTHONUNBUFFERED: '1'
+          TRACKER_INGEST_KEY: ${{ secrets.TRACKER_INGEST_KEY }}
         run: |
-          set +e
-          MAX_ATTEMPTS=3
-          for attempt in $(seq 1 $MAX_ATTEMPTS); do
-            echo "══════════ Attempt $attempt / $MAX_ATTEMPTS — CA custom advance ($TARGET_DATE) ══════════"
-            python -u /tmp/canada_scraper.py --mode advance --date "$TARGET_DATE"
-            rc=$?
-            case $rc in
-              0) echo "✓ Success on attempt $attempt"; exit 0 ;;
-              1) echo "✗ No data (rc=1) — not retrying"; exit 1 ;;
-              3) echo "✗ Auth/repo check failed (rc=3) — not retrying"; exit 3 ;;
-              2)
-                if [ $attempt -lt $MAX_ATTEMPTS ]; then
-                  wait=$((attempt * 30))
-                  echo "⚠ Push failed (rc=2) — retry in ${wait}s"
-                  sleep $wait
-                else
-                  echo "✗ Push failed after $MAX_ATTEMPTS attempts"; exit 2
-                fi ;;
-              *) echo "⚠ Unexpected rc=$rc — retry in 15s"; sleep 15 ;;
-            esac
-          done
-          exit 2
+          python tracker.py --mode advance --date "${{ github.event.inputs.target_date }}" --movies "${{ github.event.inputs.movies_filter }}" --chains "${{ github.event.inputs.chains }}"
 
-      - name: Wipe prepared script
-        if: always()
-        run: rm -f /tmp/canada_scraper.py
+      - name: Commit and push updated JSON snapshot
+        env:
+          TZ: 'America/Toronto'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/advance/
+          if git diff --staged --quiet; then
+            echo "No box office changes detected."
+          else
+            git commit -m "Update advance custom date [skip ci]"
+            git pull --rebase origin "${{ github.ref_name }}"
+            git push
+          fi
