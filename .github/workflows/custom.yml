@@ -1,4 +1,4 @@
-name: Advance - Custom Date (push)
+name: Advance - Custom Date
 
 on:
   workflow_dispatch:
@@ -46,8 +46,52 @@ jobs:
           else
             python -m pip install curl_cffi beautifulsoup4 lxml rapidfuzz playwright playwright-stealth requests
           fi
-          # Required by the private-repository download/push steps below.
-          python -m pip install requests
+          python -m pip install requests cryptography
+
+      - name: Decrypt tracker.py
+        env:
+          CODE_ENCRYPTION_PASSWORD: ${{ secrets.CODE_ENCRYPTION_PASSWORD }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          from pathlib import Path
+          from cryptography.hazmat.primitives import hashes
+          from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+          MAGIC, SALT_LEN, NONCE_LEN, ITER = b"PYENC1", 16, 12, 600_000
+          src, dst = Path("tracker.py"), Path("/tmp/can_scraper.py")
+
+          if not src.exists():
+              sys.exit("✗ tracker.py not found")
+
+          data = src.read_bytes()
+          if not data.startswith(MAGIC):
+              sys.exit("✗ tracker.py missing PYENC1 magic")
+
+          body = data[len(MAGIC):]
+          salt = body[:SALT_LEN]
+          nonce = body[SALT_LEN:SALT_LEN + NONCE_LEN]
+          ct = body[SALT_LEN + NONCE_LEN:]
+
+          pw = os.environ.get("CODE_ENCRYPTION_PASSWORD", "")
+          if len(pw) < 1:
+              sys.exit("✗ CODE_ENCRYPTION_PASSWORD is empty")
+
+          key = PBKDF2HMAC(
+              algorithm=hashes.SHA256(),
+              length=32,
+              salt=salt,
+              iterations=ITER,
+          ).derive(pw.encode())
+
+          try:
+              dst.write_bytes(AESGCM(key).decrypt(nonce, ct, None))
+          except Exception as exc:
+              sys.exit(f"✗ Decrypt failed: {exc}")
+
+          print(f"✓ Decrypted to {dst} ({dst.stat().st_size} bytes)")
+          PY
 
       - name: Set custom target date
         id: target
@@ -61,7 +105,6 @@ jobs:
 
           value = os.environ["INPUT_DATE"].strip()
           target = date.fromisoformat(value)
-          # Validate exact YYYY-MM-DD input.
           if target.isoformat() != value:
               raise SystemExit("Enter the date as YYYY-MM-DD.")
           with open(os.environ["GITHUB_ENV"], "a") as f:
@@ -108,7 +151,7 @@ jobs:
           PY
 
       - name: Run advance tracker
-        run: python tracker.py --mode advance --date "$TARGET_DATE"
+        run: python /tmp/can_scraper.py --mode advance --date "$TARGET_DATE"
 
       - name: Push data to private repo
         env:
