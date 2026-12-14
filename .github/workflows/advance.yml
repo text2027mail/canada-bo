@@ -1,3 +1,4 @@
+
 name: Advance Tomorrow
 
 on:
@@ -41,6 +42,7 @@ jobs:
           else
             python -m pip install curl_cffi beautifulsoup4 lxml rapidfuzz playwright playwright-stealth requests
           fi
+          # Required by the private-repository download/push steps below.
           python -m pip install requests cryptography
 
       - name: Decrypt tracker.py
