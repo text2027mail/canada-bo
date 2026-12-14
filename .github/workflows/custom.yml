@@ -1,3 +1,4 @@
+
 name: Advance - Custom Date
 
 on:
@@ -46,6 +47,7 @@ jobs:
           else
             python -m pip install curl_cffi beautifulsoup4 lxml rapidfuzz playwright playwright-stealth requests
           fi
+          # Required by the private-repository download/push steps below.
           python -m pip install requests cryptography
 
       - name: Decrypt tracker.py
@@ -105,6 +107,7 @@ jobs:
 
           value = os.environ["INPUT_DATE"].strip()
           target = date.fromisoformat(value)
+          # Validate exact YYYY-MM-DD input.
           if target.isoformat() != value:
               raise SystemExit("Enter the date as YYYY-MM-DD.")
           with open(os.environ["GITHUB_ENV"], "a") as f:
